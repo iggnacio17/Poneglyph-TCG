@@ -143,7 +143,7 @@ section.on{display:block}
 <section id="tBa">
 <div class="stage">
 <div class="jackpot sm">⚔ ARENA PIRATA</div>
-<div class="sub">Elige una carta y pelea. Ganas 🪙 y quizá una carta; si pierdes, puedes perderla</div>
+<div class="sub">Elige una carta y pelea. Ganas 🪙 y quizá una carta; si pierdes, puedes perderla. La vida no vuelve de golpe: se regenera poco a poco y está completa a las 4 h</div>
 <div class="arena" id="ba"></div>
 <div id="bl"></div>
 <div id="br"></div>
@@ -255,22 +255,25 @@ return d;
 }
 
 const rollR=j=>{const x=Math.random(),t=j?[.04,.2,.5,.85]:[.01,.06,.22,.55];return x<t[0]?4:x<t[1]?3:x<t[2]?2:x<t[3]?1:0};
-async function draw(r){
+const race=(p,t)=>Promise.race([p,sleep(t).then(()=>undefined)]);
+async function draw(r,fast){
 let c;
-for(let k=0;k<10;k++){
+for(let k=0;k<4;k++){
 let q=Math.min(4,Math.max(0,r));
 while(q>0&&!by[q].length)q--;
 const l=by[q];
 c=l[Math.random()*l.length|0];
 if(bad.has(c.id))continue;
-if(await loadImg(c.id))return c;
+if(fast)return c;
+const u=await race(loadImg(c.id),3000);
+if(u||u===undefined)return c;
 }
 return c;
 }
-async function rollPack(j){
+async function rollPack(j,fast){
 const n=j?10:5;
-const l=await Promise.all(Array.from({length:n},()=>draw(rollR(j))));
-if(j&&!l.some(c=>c.r>=2))l[0]=await draw(2);
+const l=await Promise.all(Array.from({length:n},()=>draw(rollR(j),fast)));
+if(j&&!l.some(c=>c.r>=2))l[0]=await draw(2,fast);
 return l.sort((a,b)=>a.r-b.r);
 }
 
@@ -296,15 +299,21 @@ $('#tm').textContent=revealing?'':r>0?'Próximo gratis en '+fmt(r):'¡Sobre list
 }
 async function openPack(mode){
 if(busy||!ready)return;
-if(mode===1){if(berries<EXTRA)return toast('Te faltan berries 🪙');setB(berries-EXTRA)}
-else if(mode===2){if(ms.tok<1)return toast('No tienes sobres bonus');ms.tok--;ls.s('mis',ms)}
-else if(rem()>0)return toast('Aún en cooldown ⏳');
-else ls.s('last',Date.now());
+if(mode===1&&berries<EXTRA)return toast('Te faltan berries 🪙');
+if(mode===2&&ms.tok<1)return toast('No tienes sobres bonus');
+if(!mode&&rem()>0)return toast('Aún en cooldown ⏳');
 busy=1;
 const j=Math.random()<.2,pk=$('#pack');
 pk.classList.add('shake');
 $('#bar').innerHTML='';
-const[cards]=await Promise.all([rollPack(j),sleep(800)]);
+let cards;
+try{
+const r=await Promise.all([race(rollPack(j),9000),sleep(800)]);
+cards=r[0]||await rollPack(j,true);
+}catch(e){cards=await rollPack(j,true)}
+if(mode===1)setB(berries-EXTRA);
+else if(mode===2){ms.tok--;ls.s('mis',ms)}
+else ls.s('last',Date.now());
 const seen=new Set();
 const nw=cards.map(c=>{const n=!col[c.id]&&!seen.has(c.id);seen.add(c.id);add(c);return n});
 save();prog('open');
@@ -407,12 +416,16 @@ setTimeout(()=>e.classList.add('flip'),400);
 busy=0;renderFu();
 }
 
-function renderPick(g,s){
+const HPT=4*3600*1000;
+let hpm=ls.g('hp',{});
+const curHp=c=>{const x=hpm[c.id];if(!x)return c.h;return Math.max(0,Math.min(c.h,Math.round(x[0]+(Date.now()-x[1])/HPT*c.h)))};
+function renderPick(g,s,hp){
 const o=owned();
 if(bet!=null&&!col[bet])bet=null;
 $(s).textContent=o.length?'Elige tu carta:':'';
+const bd=c=>{if(hp){const h=curHp(c);return h<=0?'KO 💀':'❤ '+Math.round(h/c.h*100)+'%'}return col[c.id]>1?'x'+col[c.id]:''};
 fill($(g),o,c=>{
-const e=cardEl(c,{flip:1,sel:c.id===bet,badge:col[c.id]>1?'x'+col[c.id]:''});
+const e=cardEl(c,{flip:1,sel:c.id===bet,badge:bd(c)});
 e.onclick=()=>{
 if(busy)return;
 bet=c.id;
@@ -481,8 +494,9 @@ const WIN=['¡Los Marines huyeron!','¡Zoro estaría orgulloso!','¡Un golpe dig
 const LOSE=['¡Te noqueó un Almirante!','¡Buggy se rió de ti!','¡Cayó al mar y no sabe nadar!','¡Derrota humillante!'];
 async function fight(){
 if(busy||bet==null||!col[bet])return;
+const me=byId.get(bet),hp0=curHp(me);
+if(hp0<me.h*.1)return toast('🩹 Herida. Se recupera en '+fmt((me.h*.1-hp0)/me.h*HPT));
 busy=1;updateBar();
-const me=byId.get(bet);
 const en=await draw(me.r+(Math.random()<.3?-1:Math.random()<.75?0:1));
 const A=$('#ba');
 A.innerHTML='';$('#bl').textContent='';$('#br').innerHTML='';
@@ -491,7 +505,9 @@ const a=mk(me),b=mk(en);
 A.append(a,b);
 const mt={STR:'DEX',DEX:'QCK',QCK:'STR'};
 const adv=(x,y)=>mt[x]===y?1.3:mt[y]===x?.75:1;
-let mh=me.h,eh=en.h,n=0;
+let mh=hp0,eh=en.h,n=0;
+a.querySelector('i').style.width=mh/me.h*100+'%';
+await sleep(300);
 while(mh>0&&eh>0&&n<25){
 n++;
 const d1=Math.round(me.a*(.25+Math.random()*.2)*adv(me.t,en.t)),d2=Math.round(en.a*(.25+Math.random()*.2)*adv(en.t,me.t));
@@ -504,6 +520,7 @@ b.querySelector('i').style.width=eh/en.h*100+'%';
 $('#bl').textContent=`Ronda ${n}: ⚔ ${d1} · 💥 ${d2}`;
 await sleep(420);
 }
+hpm[me.id]=[mh,Date.now()];
 const win=eh<=0||(mh>0&&eh/en.h<mh/me.h);
 const pick=l=>l[Math.random()*l.length|0];
 let msg;
@@ -514,18 +531,20 @@ msg=`🏆 ${pick(WIN)} +🪙${g}`;
 if(Math.random()<.45){const c=await draw(en.r);add(c);save();msg+=' y una carta nueva';$('#br').appendChild(cardEl(c));setTimeout(()=>$('#br .card')&&$('#br .card').classList.add('flip'),300)}
 }else{
 msg=`💀 ${pick(LOSE)}`;
-if(Math.random()<.35){rm(bet);save();msg+=` Perdiste a ${me.n}`}
+if(Math.random()<.35){rm(bet);save();msg+=` Perdiste a ${me.n}`;if(!col[me.id])delete hpm[me.id]}
 }
+ls.s('hp',hpm);
+msg+=` · ❤ ${Math.round(mh/me.h*100)}% (se cura del todo en 4 h)`;
 $('#bl').textContent=msg;
 busy=0;
-renderPick('#kg','#ks');
+renderPick('#kg','#ks',1);
 }
 
 function show(t){
 cur=t;
 document.querySelectorAll('section').forEach(s=>s.classList.toggle('on',s.id===t));
 document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.t===t));
-({tCo:renderCol,tMi:renderMis,tFu:renderFu,tRu:()=>renderPick('#bg','#bs'),tBa:()=>renderPick('#kg','#ks')}[t]||(()=>{tick();updateBar()}))();
+({tCo:renderCol,tMi:renderMis,tFu:renderFu,tRu:()=>renderPick('#bg','#bs'),tBa:()=>renderPick('#kg','#ks',1)}[t]||(()=>{tick();updateBar()}))();
 scrollTo(0,0);
 }
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>show(b.dataset.t));
